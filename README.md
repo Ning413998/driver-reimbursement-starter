@@ -2,7 +2,7 @@
 
 ## 本地启动
 
-准备 Deno 2.8 和 PostgreSQL 16。从仓库根目录运行以下命令。
+准备 Deno 2.8 和 PostgreSQL 16。从仓库根目录执行。
 
 ```sh
 cp -n .env.local.example .env.local
@@ -11,15 +11,15 @@ deno task build
 deno task start
 ```
 
-打开 <http://127.0.0.1:8001/>。应用启动时自动执行迁移并创建测试账号。已有 PostgreSQL 时，可把 `DATABASE_URL` 指向本机专用数据库，跳过 Compose 命令。
+打开 <http://127.0.0.1:8001/>。应用启动时执行数据库迁移并创建测试账号。已有本机数据库时，填写 `DATABASE_URL` 并继续使用现有数据库服务。升级已有安装时，保留原来的数据库地址和 `APP_UPLOAD_DIR`，即可继续使用已有账号和文件。
 
 | 测试账号 | 密码 |
 | --- | --- |
-| `driver` | `driver-local` |
-| `finance` | `finance-local` |
-| `driver2` | `driver2-local` |
+| `user` | `user-local` |
+| `admin` | `admin-local` |
+| `user2` | `user2-local` |
 
-在 `.env.local` 设置 `APP_SEED_SECOND_DRIVER=1` 并重启后，可使用 `driver2` 登录。
+在 `.env.local` 设置 `APP_SEED_SECOND_USER=1` 并重启后，可使用 `user2`。
 
 ## 模型配置
 
@@ -32,11 +32,11 @@ deno task start
 | `LLM_TEXT_MODEL` | 文本模型名 |
 | `LLM_VISION_MODEL` | 支持图片输入的模型名 |
 
-登录后打开「识别验证」，可输入文字或选择[合成样例](examples/parking-receipt-test.jpg)验证图片识别。模型缺少配置或调用失败时，识别接口返回 `{ "result": null }`。
+登录后可在「识别验证」输入文本或选择图片。开发时可从 `frontend/src/api.ts` 调用 `recognizeText(message, instructions?)` 和 `recognizeImage(file, instructions?)`。默认结果为包含 `text` 的 JSON 对象。传入 `instructions` 可指定提取字段。缺少配置或调用失败时返回 `null`。
 
 ## 开发与检查
 
-`frontend/src/` 是 React 前端，`local/server.ts` 是本地服务入口，`local/migrations/` 存放数据库迁移。浏览器可通过 `frontend/src/api.ts` 调用登录、附件和识别接口。
+`frontend/src/` 是 React 前端，`local/server.ts` 是本地服务入口，`local/migrations/` 存放数据库迁移。
 
 ```sh
 deno task check

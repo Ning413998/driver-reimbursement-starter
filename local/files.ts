@@ -26,13 +26,17 @@ export interface Attachment {
 }
 
 let uploadDirectory: string;
+let previewDirectories: string[];
 
 export async function initializeLocalFiles(): Promise<void> {
-  const directory = resolve(
-    Deno.env.get("APP_UPLOAD_DIR")?.trim() || ".local-data/receipts",
-  );
+  const defaultDirectory = resolve(".local-data/attachments");
+  const directory = resolve(Deno.env.get("APP_UPLOAD_DIR")?.trim() || defaultDirectory);
   await Deno.mkdir(directory, { recursive: true, mode: 0o700 });
   uploadDirectory = directory;
+  // Keep attachments readable after upgrading from the earlier default directory.
+  previewDirectories = directory === defaultDirectory
+    ? [directory, resolve(".local-data/receipts")]
+    : [directory];
 }
 
 export function findOwnedAttachment(
@@ -43,7 +47,7 @@ export function findOwnedAttachment(
   if (!uuid.test(id)) return Promise.resolve(null);
   return connection.queryOne<Attachment>(
     `select id, filename, content_type as "contentType", size
-       from local_receipt_attachments where id = $1 and owner_subject = $2`,
+       from local_attachments where id = $1 and owner_subject = $2`,
     [id, subject],
   );
 }
@@ -54,10 +58,10 @@ function filenameFrom(request: Request): string {
     filename = decodeURIComponent(request.headers.get("x-filename") ?? "")
       .trim();
   } catch {
-    throw new HttpError(400, "票据文件名编码不正确。");
+    throw new HttpError(400, "附件文件名编码不正确。");
   }
   if (!filename || filename.length > 160 || /[\p{Cc}/\\]/u.test(filename)) {
-    throw new HttpError(400, "请输入 1 到 160 个字符的有效票据文件名。");
+    throw new HttpError(400, "请输入 1 到 160 个字符的有效文件名。");
   }
   return filename;
 }
@@ -82,7 +86,7 @@ async function verifyImage(
     // Decode the pixels to check for truncated files with intact headers.
     await image.resize(1, 1).png().toBuffer();
   } catch {
-    throw new HttpError(415, "照片格式无效或图片不完整，请重新选择照片。");
+    throw new HttpError(415, "图片格式无效或内容不完整，请重新选择图片。");
   }
 }
 
@@ -91,7 +95,7 @@ async function removeFile(path: string): Promise<void> {
     await Deno.remove(path);
   } catch (error) {
     if (!(error instanceof Deno.errors.NotFound)) {
-      console.warn("票据文件清理失败。");
+      console.warn("附件清理失败。");
     }
   }
 }
@@ -100,11 +104,11 @@ async function upload(request: Request, subject: string): Promise<Response> {
   const contentType = request.headers.get("content-type")?.trim().toLowerCase() ?? "";
   const expectedFormat = formats.get(contentType);
   if (!expectedFormat) {
-    throw new HttpError(415, "请上传 JPEG、PNG 或 WebP 票据照片。");
+    throw new HttpError(415, "请上传 JPEG、PNG 或 WebP 图片。");
   }
   const filename = filenameFrom(request);
   const bytes = await readBody(request, sizeLimit);
-  if (bytes.byteLength === 0) throw new HttpError(400, "票据照片不能为空。");
+  if (bytes.byteLength === 0) throw new HttpError(400, "图片不能为空。");
   await verifyImage(bytes, expectedFormat);
 
   const id = crypto.randomUUID();
@@ -118,7 +122,7 @@ async function upload(request: Request, subject: string): Promise<Response> {
     await Deno.rename(temporary, path);
     try {
       await db().query(
-        `insert into local_receipt_attachments (id, owner_subject, filename, content_type, size)
+        `insert into local_attachments (id, owner_subject, filename, content_type, size)
          values ($1, $2, $3, $4, $5)`,
         [id, subject, filename, contentType, bytes.byteLength],
       );
@@ -136,34 +140,35 @@ async function upload(request: Request, subject: string): Promise<Response> {
   );
 }
 
+async function openAttachment(attachment: Attachment): Promise<Deno.FsFile> {
+  for (const directory of previewDirectories) {
+    const path = join(directory, attachment.id);
+    try {
+      const info = await Deno.lstat(path);
+      if (info.isFile && info.size === attachment.size) return await Deno.open(path);
+    } catch (error) {
+      if (!(error instanceof Deno.errors.NotFound)) throw error;
+    }
+  }
+  throw new HttpError(404, "附件原件不可用。");
+}
+
 async function preview(id: string, subject: string): Promise<Response> {
   const attachment = await findOwnedAttachment(db(), subject, id);
-  if (!attachment) throw new HttpError(404, "票据不存在或无权查看。");
-  try {
-    const path = join(uploadDirectory, attachment.id);
-    const info = await Deno.lstat(path);
-    if (!info.isFile || info.size !== attachment.size) {
-      throw new HttpError(404, "票据原件不可用。");
-    }
-    const encodedName = encodeURIComponent(attachment.filename).replace(
-      /['()*]/g,
-      (match) => `%${match.charCodeAt(0).toString(16).toUpperCase()}`,
-    );
-    const file = await Deno.open(path);
-    return new Response(file.readable, {
-      headers: {
-        ...privateHeaders,
-        "content-type": attachment.contentType,
-        "content-length": String(attachment.size),
-        "content-disposition": `inline; filename*=UTF-8''${encodedName}`,
-      },
-    });
-  } catch (error) {
-    if (error instanceof Deno.errors.NotFound) {
-      throw new HttpError(404, "票据原件不可用。");
-    }
-    throw error;
-  }
+  if (!attachment) throw new HttpError(404, "附件不存在或无权查看。");
+  const encodedName = encodeURIComponent(attachment.filename).replace(
+    /['()*]/g,
+    (match) => `%${match.charCodeAt(0).toString(16).toUpperCase()}`,
+  );
+  const file = await openAttachment(attachment);
+  return new Response(file.readable, {
+    headers: {
+      ...privateHeaders,
+      "content-type": attachment.contentType,
+      "content-length": String(attachment.size),
+      "content-disposition": `inline; filename*=UTF-8''${encodedName}`,
+    },
+  });
 }
 
 export async function handleLocalFiles(

@@ -49,7 +49,7 @@ async function main(): Promise<void> {
 
   const handleSession = createSessionHandler();
   const server = Deno.serve(
-    { hostname: "127.0.0.1", port, onListen: () => console.log(`报销应用已启动 ${origin}`) },
+    { hostname: "127.0.0.1", port, onListen: () => console.log(`本地应用已启动 ${origin}`) },
     async (request) => {
       try {
         const url = new URL(request.url);
@@ -60,13 +60,12 @@ async function main(): Promise<void> {
             !["GET", "HEAD"].includes(request.method) &&
             request.headers.get("origin") !== url.origin
           ) {
-            return json({ error: "请从同源报销应用提交请求。" }, 403);
+            return json({ error: "请从应用页面提交请求。" }, 403);
           }
           await attachSession(request);
           const response = await handleSession(request, path) ??
             await handleLocalFiles(request) ??
             await handleRecognition(request, path);
-          // 报销业务接口可在这里接入本地 API 路由。
           return response ?? json({ error: "接口不存在。" }, 404);
         }
         if (request.method !== "GET" && request.method !== "HEAD") {
@@ -82,7 +81,7 @@ async function main(): Promise<void> {
         });
       } catch (error) {
         if (error instanceof HttpError) return json({ error: error.message }, error.status);
-        console.error("本地报销请求失败", {
+        console.error("本地请求失败", {
           errorType: error instanceof Error ? error.name : typeof error,
         });
         return json({ error: "操作暂时失败，请稍后重试。" }, 500);

@@ -2,18 +2,20 @@ import { timingSafeEqual } from "node:crypto";
 import { db } from "./db.ts";
 import { HttpError, json, readJson } from "./http.ts";
 
-const cookieName = "reimbursement_session";
+const cookieName = "classroom_session";
+// Previous versions can still authenticate with an unexpired session.
+const previousCookieName = "reimbursement_session";
 const accounts = [
-  { username: "driver", password: "driver-local", displayName: "测试司机", role: "driver" },
-  { username: "finance", password: "finance-local", displayName: "测试财务", role: "finance" },
-  { username: "driver2", password: "driver2-local", displayName: "第二位测试司机", role: "driver" },
+  { username: "user", password: "user-local", displayName: "测试用户", role: "user" },
+  { username: "admin", password: "admin-local", displayName: "测试管理员", role: "admin" },
+  { username: "user2", password: "user2-local", displayName: "第二位测试用户", role: "user" },
 ];
 const encoder = new TextEncoder();
 
 export interface LocalUser {
   subject: string;
   displayName: string;
-  canReview: boolean;
+  role: "user" | "admin";
 }
 
 const requestUsers = new WeakMap<Request, LocalUser>();
@@ -28,9 +30,9 @@ export function requireUser(request: Request): LocalUser {
   return user;
 }
 
-export function requireFinance(request: Request): LocalUser {
+export function requireAdmin(request: Request): LocalUser {
   const user = requireUser(request);
-  if (!user.canReview) throw new HttpError(403, "当前账号没有财务权限。");
+  if (user.role !== "admin") throw new HttpError(403, "当前账号没有管理员权限。");
   return user;
 }
 
@@ -55,50 +57,51 @@ async function passwordHash(password: string, salt: string): Promise<string> {
 }
 
 export async function seedAccounts(): Promise<void> {
-  const includeSecondDriver = Deno.env.get("APP_SEED_SECOND_DRIVER") === "1";
+  const includeSecondUser = Deno.env.get("APP_SEED_SECOND_USER") === "1";
   await db().tx(async (tx) => {
     await tx.query("select pg_advisory_xact_lock(1279417681, 2)");
-    for (const account of includeSecondDriver ? accounts : accounts.slice(0, 2)) {
-      const previous = await tx.queryOne<{ subject: string }>(
-        "select subject from local_reimbursement_users where username = $1",
+    for (const account of includeSecondUser ? accounts : accounts.slice(0, 2)) {
+      const previous = await tx.queryOne(
+        "select subject from local_users where username = $1",
         [account.username],
       );
-      const subject = previous?.subject ?? `user:${crypto.randomUUID()}`;
-      if (!previous) {
-        const salt = hex(crypto.getRandomValues(new Uint8Array(16)));
-        await tx.query(
-          `insert into local_reimbursement_users
-            (subject, username, display_name, password_salt, password_hash, role)
-           values ($1, $2, $3, $4, $5, $6)`,
-          [
-            subject,
-            account.username,
-            account.displayName,
-            salt,
-            await passwordHash(account.password, salt),
-            account.role,
-          ],
-        );
-      }
+      if (previous) continue;
+      const salt = hex(crypto.getRandomValues(new Uint8Array(16)));
+      await tx.query(
+        `insert into local_users
+          (subject, username, display_name, password_salt, password_hash, role)
+         values ($1, $2, $3, $4, $5, $6)`,
+        [
+          `user:${crypto.randomUUID()}`,
+          account.username,
+          account.displayName,
+          salt,
+          await passwordHash(account.password, salt),
+          account.role,
+        ],
+      );
     }
   });
 }
 
-function sessionToken(request: Request): string | undefined {
-  const matches = (request.headers.get("cookie") ?? "").split(";").map((part) => part.trim())
-    .filter((part) => part.startsWith(`${cookieName}=`));
-  if (matches.length !== 1) return undefined;
-  const token = matches[0].slice(cookieName.length + 1);
-  return /^[0-9a-f]{64}$/.test(token) ? token : undefined;
+function sessionTokens(request: Request): string[] {
+  const cookies = (request.headers.get("cookie") ?? "").split(";").map((part) => part.trim());
+  return [cookieName, previousCookieName].flatMap((name) => {
+    const prefix = `${name}=`;
+    const matches = cookies.filter((part) => part.startsWith(prefix));
+    if (matches.length !== 1) return [];
+    const token = matches[0].slice(prefix.length);
+    return /^[0-9a-f]{64}$/.test(token) ? [token] : [];
+  });
 }
 
 export async function attachSession(request: Request): Promise<void> {
-  const token = sessionToken(request);
+  const [token] = sessionTokens(request);
   if (!token) return;
   const user = await db().queryOne<LocalUser>(
-    `select u.subject, u.display_name as "displayName", u.role = 'finance' as "canReview"
-       from local_reimbursement_sessions s
-       join local_reimbursement_users u on u.subject = s.subject
+    `select u.subject, u.display_name as "displayName", u.role
+       from local_sessions s
+       join local_users u on u.subject = s.subject
       where s.token_hash = $1 and s.expires_at > now()`,
     [await hashToken(token)],
   );
@@ -131,12 +134,11 @@ export function createSessionHandler() {
     if (path !== "/api/session/login" && path !== "/api/session/logout") return null;
     if (request.method !== "POST") return json({ error: "请使用 POST 提交。" }, 405);
     const input = await readJson(request, 4096);
-    const previousToken = sessionToken(request);
-    const previousHash = previousToken ? await hashToken(previousToken) : null;
+    const previousHashes = await Promise.all(sessionTokens(request).map(hashToken));
     if (path === "/api/session/logout") {
-      if (previousHash) {
-        await db().query("delete from local_reimbursement_sessions where token_hash = $1", [
-          previousHash,
+      if (previousHashes.length > 0) {
+        await db().query("delete from local_sessions where token_hash = any($1::text[])", [
+          previousHashes,
         ]);
       }
       return json({ user: null }, 200, { "set-cookie": sessionCookie("", 0) });
@@ -152,9 +154,8 @@ export function createSessionHandler() {
     const account = await db().queryOne<
       LocalUser & { password_salt: string; password_hash: string }
     >(
-      `select subject, display_name as "displayName", role = 'finance' as "canReview",
-              password_salt, password_hash
-         from local_reimbursement_users where username = $1`,
+      `select subject, display_name as "displayName", role, password_salt, password_hash
+         from local_users where username = $1`,
       [username],
     );
     const hash = await passwordHash(password, account?.password_salt ?? "local-login-check");
@@ -168,11 +169,11 @@ export function createSessionHandler() {
     const tokenHash = await hashToken(token);
     await db().tx(async (tx) => {
       await tx.query(
-        "delete from local_reimbursement_sessions where expires_at <= now() or token_hash = $1",
-        [previousHash],
+        "delete from local_sessions where expires_at <= now() or token_hash = any($1::text[])",
+        [previousHashes],
       );
       await tx.query(
-        `insert into local_reimbursement_sessions(token_hash, subject, expires_at)
+        `insert into local_sessions(token_hash, subject, expires_at)
          values ($1, $2, now() + $3::integer * interval '1 second')`,
         [tokenHash, account.subject, ttl],
       );
@@ -180,7 +181,7 @@ export function createSessionHandler() {
     const user: LocalUser = {
       subject: account.subject,
       displayName: account.displayName,
-      canReview: account.canReview,
+      role: account.role,
     };
     return json({ user }, 200, { "set-cookie": sessionCookie(token, ttl) });
   };

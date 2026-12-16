@@ -1,9 +1,9 @@
-export const receiptPhotoTypes = ["image/jpeg", "image/png", "image/webp"];
-export const receiptPhotoLimit = 10 * 1024 * 1024;
-const ocrImageLimit = 700 * 1024;
-const initialOcrEdge = 2400;
+export const recognitionImageTypes = ["image/jpeg", "image/png", "image/webp"];
+const sourceImageLimit = 10 * 1024 * 1024;
+const modelImageLimit = 700 * 1024;
+const initialImageEdge = 2400;
 
-async function measureImageType(source: Blob): Promise<string | null> {
+async function detectImageType(source: Blob): Promise<string | null> {
   const bytes = new Uint8Array(await source.slice(0, 12).arrayBuffer());
   if (bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return "image/jpeg";
   if ([137, 80, 78, 71, 13, 10, 26, 10].every((byte, index) => bytes[index] === byte)) {
@@ -26,8 +26,8 @@ async function resizeForRecognition(source: Blob): Promise<Blob> {
     await image.decode();
     const canvas = document.createElement("canvas");
     const context = canvas.getContext("2d", { alpha: false });
-    if (!context) throw new Error("无法准备票据图片。");
-    let scale = Math.min(1, initialOcrEdge / Math.max(image.naturalWidth, image.naturalHeight));
+    if (!context) throw new Error("无法准备图片。");
+    let scale = Math.min(1, initialImageEdge / Math.max(image.naturalWidth, image.naturalHeight));
     for (let pass = 0; pass < 4; pass++) {
       canvas.width = Math.max(1, Math.round(image.naturalWidth * scale));
       canvas.height = Math.max(1, Math.round(image.naturalHeight * scale));
@@ -38,11 +38,11 @@ async function resizeForRecognition(source: Blob): Promise<Blob> {
         const resized = await new Promise<Blob | null>((resolve) => {
           canvas.toBlob(resolve, "image/jpeg", quality);
         });
-        if (resized && resized.size <= ocrImageLimit) return resized;
+        if (resized && resized.size <= modelImageLimit) return resized;
       }
       scale *= 0.78;
     }
-    throw new Error("票据图片无法缩小到识别上限。");
+    throw new Error("无法将图片缩小到识别上限。");
   } finally {
     URL.revokeObjectURL(url);
   }
@@ -51,11 +51,11 @@ async function resizeForRecognition(source: Blob): Promise<Blob> {
 function encodeImage(source: Blob): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
-    reader.onerror = () => reject(new Error("无法读取票据图片。"));
+    reader.onerror = () => reject(new Error("无法读取图片。"));
     reader.onload = () => {
       const result = reader.result;
       if (typeof result !== "string") {
-        reject(new Error("无法读取票据图片。"));
+        reject(new Error("无法读取图片。"));
         return;
       }
       resolve(result.slice(result.indexOf(",") + 1));
@@ -64,10 +64,12 @@ function encodeImage(source: Blob): Promise<string> {
   });
 }
 
-export async function prepareReceiptOcrImage(source: Blob) {
-  const sourceType = await measureImageType(source);
-  if (!sourceType || source.size > receiptPhotoLimit) throw new Error("票据图片不可识别。");
-  const image = source.size <= ocrImageLimit ? source : await resizeForRecognition(source);
+export async function prepareRecognitionImage(source: Blob) {
+  const sourceType = await detectImageType(source);
+  if (!sourceType || source.size > sourceImageLimit) {
+    throw new Error("请选择最大 10 MiB 的 JPEG、PNG 或 WebP 图片。");
+  }
+  const image = source.size <= modelImageLimit ? source : await resizeForRecognition(source);
   return {
     contentType: image === source ? sourceType : image.type,
     imageBase64: await encodeImage(image),

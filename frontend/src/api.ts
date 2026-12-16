@@ -1,17 +1,13 @@
-import type { ReceiptFields, TextRecognition } from "../../backend/model.ts";
-import { prepareReceiptOcrImage } from "./receiptOcrImage.ts";
+import type { RecognitionResult } from "../../backend/model.ts";
+import { prepareRecognitionImage } from "./recognitionImage.ts";
 
-export type { ReceiptFields, TextRecognition };
+export type { RecognitionResult };
 
 export interface Viewer {
   subject: string;
   displayName: string | null;
-  canReview: boolean;
+  role: "user" | "admin";
 }
-
-type RecognitionDraft = {
-  [Field in keyof TextRecognition["patch"]]?: TextRecognition["patch"][Field] | null;
-};
 
 export interface Attachment {
   id: string;
@@ -72,18 +68,19 @@ export async function logout() {
   await postJson("/api/session/logout", {});
 }
 
-export async function recognizeText(message: string, draft?: RecognitionDraft) {
-  const { result } = await postJson<{ result: TextRecognition | null }>(
+export async function recognizeText(message: string, instructions?: string) {
+  const { result } = await postJson<{ result: RecognitionResult | null }>(
     "/api/recognition/text",
-    { message, draft },
+    { message, instructions },
   );
   return result;
 }
 
-export async function recognizeReceipt(file: Blob) {
-  const { result } = await postJson<{ result: ReceiptFields | null }>(
-    "/api/recognition/receipt",
-    await prepareReceiptOcrImage(file),
+export async function recognizeImage(file: Blob, instructions?: string) {
+  const image = await prepareRecognitionImage(file);
+  const { result } = await postJson<{ result: RecognitionResult | null }>(
+    "/api/recognition/image",
+    { ...image, instructions },
   );
   return result;
 }
