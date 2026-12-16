@@ -124,7 +124,7 @@ export function App() {
                 ))}
               </nav>
               {error && <p className="error" role="alert">{error}</p>}
-              {page === "chat" && <DriverChat viewer={viewer} />}
+              {page === "chat" && <DriverChat />}
               {page === "records" && <Records viewer={viewer} />}
               {page === "recognition" && <RecognitionCheck />}
             </>
